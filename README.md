@@ -27,6 +27,10 @@ PyTorch-Transformer/
 ├── train.py
 ├── generate.py
 ├── smoke_test.py
+├── modern_model.py
+├── modern_train.py
+├── modern_generate.py
+├── modern_smoke_test.py
 ├── requirements.txt
 ├── README.md
 └── PyTorch-Decoder-only-Transformer.ipynb
@@ -41,6 +45,11 @@ PyTorch-Transformer/
   sample generation.
 - `generate.py` — load a saved checkpoint and generate text without retraining.
 - `smoke_test.py` — fast model-only forward, causal-mask, and generation tests.
+- `modern_model.py` — optional RoPE/RMSNorm/SwiGLU/GQA model with SDPA and KV cache.
+- `modern_train.py` — modern training path with AMP, warmup/cosine decay, resume,
+  and atomic latest/best checkpoints.
+- `modern_generate.py` — modern checkpoint generation with top-k/top-p sampling.
+- `modern_smoke_test.py` — causal-mask, weight-tying, GQA cache, and generation tests.
 - `PyTorch-Decoder-only-Transformer.ipynb` — the step-by-step notebook version.
 
 ## Requirements
@@ -178,6 +187,74 @@ Sampling controls:
 
 The prompt may contain only characters present in the training vocabulary. The
 script reports unsupported characters instead of silently replacing them.
+
+## Optional Modern LLM Implementation
+
+The original `model.py`, `train.py`, and `generate.py` remain unchanged as a
+readable baseline. A separate modern path adds commonly used LLM algorithms:
+
+| Component | Modern implementation |
+|---|---|
+| Position information | Rotary Position Embeddings (RoPE) |
+| Normalization | RMSNorm |
+| Feed-forward network | SwiGLU |
+| Attention | Fused projections, grouped-query attention, and PyTorch SDPA |
+| Parameters | Tied token embedding and language-model head |
+| Generation | KV cache, top-k/top-p, temperature, and repetition penalty |
+| Training | AdamW parameter groups, AMP, warmup, and cosine decay |
+| Reliability | Resume support plus atomic latest and best checkpoints |
+
+Run the modern model-only checks:
+
+```powershell
+python modern_smoke_test.py
+```
+
+Run a two-step end-to-end modern training check:
+
+```powershell
+python modern_train.py --smoke-test
+```
+
+Start a normal modern training run:
+
+```powershell
+python modern_train.py
+```
+
+The default modern model uses eight query heads and two key/value heads. To use
+standard multi-head attention instead of grouped-query attention, set the two
+counts to the same value:
+
+```powershell
+python modern_train.py --num-heads 8 --num-kv-heads 8
+```
+
+Resume an interrupted run. `--max-iters` is the desired total number of
+completed optimizer steps, not the number of additional steps:
+
+```powershell
+python modern_train.py `
+  --resume checkpoints\modern_gpt.pt `
+  --max-iters 20000
+```
+
+Generate from the modern checkpoint:
+
+```powershell
+python modern_generate.py `
+  --checkpoint checkpoints\modern_gpt.best.pt `
+  --prompt "ROMEO:" `
+  --max-new-tokens 500 `
+  --temperature 0.8 `
+  --top-k 40 `
+  --top-p 0.95 `
+  --repetition-penalty 1.05
+```
+
+Use `--no-kv-cache` to compare cached and uncached generation. The cache is
+rebuilt when the sliding context reaches `block_size`, preserving the original
+fixed-window behavior.
 
 ## Checkpoint Contents
 
