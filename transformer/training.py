@@ -37,7 +37,7 @@ def set_seed(seed: int) -> None:
 
 
 def configure_optimizer(
-    model: DecoderLanguageModel,
+    model: torch.nn.Module,
     config: TrainingConfig,
 ) -> torch.optim.AdamW:
     decay: list[torch.nn.Parameter] = []

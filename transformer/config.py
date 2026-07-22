@@ -89,6 +89,98 @@ class DecoderConfig:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class Seq2SeqConfig:
+    """Configuration for an encoder-decoder Transformer."""
+
+    source_vocab_size: int
+    target_vocab_size: int
+    max_source_length: int = 64
+    max_target_length: int = 64
+    d_model: int = 128
+    num_encoder_layers: int = 4
+    num_decoder_layers: int = 4
+    num_heads: int = 4
+    num_kv_heads: int = 4
+    d_ff: int | None = 512
+    dropout: float = 0.1
+    normalization: NormalizationKind = "layernorm"
+    position_encoding: PositionKind = "learned"
+    feed_forward: FeedForwardKind = "relu"
+    attention_backend: AttentionBackend = "manual"
+    tie_target_embeddings: bool = False
+    scale_embeddings: bool = True
+    initialization: InitializationKind = "xavier"
+    rope_base: float = 10_000.0
+    norm_eps: float = 1e-5
+    pad_token_id: int = 0
+
+    def validate(self) -> None:
+        integer_fields = {
+            "source_vocab_size": self.source_vocab_size,
+            "target_vocab_size": self.target_vocab_size,
+            "max_source_length": self.max_source_length,
+            "max_target_length": self.max_target_length,
+            "d_model": self.d_model,
+            "num_encoder_layers": self.num_encoder_layers,
+            "num_decoder_layers": self.num_decoder_layers,
+            "num_heads": self.num_heads,
+            "num_kv_heads": self.num_kv_heads,
+        }
+        for name, value in integer_fields.items():
+            if value <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.d_ff is not None and self.d_ff <= 0:
+            raise ValueError("d_ff must be positive when provided")
+        if self.d_model % self.num_heads != 0:
+            raise ValueError("d_model must be divisible by num_heads")
+        if self.num_heads % self.num_kv_heads != 0:
+            raise ValueError("num_heads must be divisible by num_kv_heads")
+        if self.position_encoding == "rope" and self.head_dim % 2 != 0:
+            raise ValueError("head dimension must be even when using RoPE")
+        if not 0.0 <= self.dropout < 1.0:
+            raise ValueError("dropout must be in [0, 1)")
+        if self.rope_base <= 0 or self.norm_eps <= 0:
+            raise ValueError("rope_base and norm_eps must be positive")
+        if self.pad_token_id < 0:
+            raise ValueError("pad_token_id must be non-negative")
+        if self.pad_token_id >= min(
+            self.source_vocab_size,
+            self.target_vocab_size,
+        ):
+            raise ValueError("pad_token_id must exist in both vocabularies")
+        if self.normalization not in {"layernorm", "rmsnorm"}:
+            raise ValueError(f"Unknown normalization: {self.normalization}")
+        if self.position_encoding not in {"learned", "rope"}:
+            raise ValueError(f"Unknown position encoding: {self.position_encoding}")
+        if self.feed_forward not in {"relu", "swiglu"}:
+            raise ValueError(f"Unknown feed-forward block: {self.feed_forward}")
+        if self.attention_backend not in {"manual", "sdpa"}:
+            raise ValueError(f"Unknown attention backend: {self.attention_backend}")
+        if self.initialization not in {"xavier", "normal"}:
+            raise ValueError(f"Unknown initialization: {self.initialization}")
+
+    @property
+    def head_dim(self) -> int:
+        return self.d_model // self.num_heads
+
+    @property
+    def block_size(self) -> int:
+        """Expose the decoder context length to shared attention modules."""
+        return self.max_target_length
+
+    @property
+    def resolved_d_ff(self) -> int:
+        if self.d_ff is not None:
+            return self.d_ff
+        if self.feed_forward == "swiglu":
+            return max(64, math.ceil((8 * self.d_model / 3) / 64) * 64)
+        return 4 * self.d_model
+
+    def to_dict(self) -> dict[str, int | float | bool | str | None]:
+        return asdict(self)
+
+
 def preset_config(
     name: str,
     vocab_size: int,
