@@ -1,66 +1,59 @@
-# PyTorch Decoder-only Transformer
+# Composable PyTorch Transformer
 
-A small, readable character-level GPT implementation built from first principles
-with PyTorch. The project is the local Python version of
-`PyTorch-Decoder-only-Transformer.ipynb` and trains on Tiny Shakespeare by
-default.
-
-The code intentionally keeps each Transformer component separate so the model
-flow is easy to inspect:
+A readable, from-first-principles implementation of decoder-only Transformer
+modules in PyTorch. The repository keeps each algorithmic component independent
+so models can be assembled by configuration instead of maintaining separate
+"old" and "new" implementations.
 
 ```text
 token IDs
-  -> token embeddings + positional embeddings
-  -> decoder blocks (causal self-attention + feed-forward network)
-  -> final layer normalization
+  -> token embedding
+  -> learned positions or RoPE
+  -> decoder blocks
+       -> LayerNorm or RMSNorm
+       -> manual attention or PyTorch SDPA
+       -> MHA, GQA, or MQA
+       -> ReLU FFN or SwiGLU
+  -> final normalization
   -> vocabulary projection
-  -> next-character logits
+  -> next-token logits
 ```
 
-## Project Structure
+The project trains a character-level language model on Tiny Shakespeare by
+default. The notebook remains a step-by-step introduction; the Python package
+is the composable implementation used for experiments.
+
+## Repository Structure
 
 ```text
 PyTorch-Transformer/
-├── config.py
-├── data.py
-├── model.py
-├── train.py
-├── generate.py
-├── smoke_test.py
-├── modern_model.py
-├── modern_train.py
-├── modern_generate.py
-├── modern_smoke_test.py
+├── transformer/
+│   ├── modules/
+│   │   ├── attention.py       # causal MHA/GQA/MQA, manual or SDPA
+│   │   ├── decoder.py         # pre-normalized residual decoder block
+│   │   ├── embeddings.py      # token and learned position embeddings
+│   │   ├── feed_forward.py    # ReLU FFN and SwiGLU
+│   │   ├── normalization.py   # LayerNorm and RMSNorm
+│   │   └── position.py        # rotary position embeddings
+│   ├── config.py              # component choices and named presets
+│   ├── data.py                # tokenizer, dataset, and batch sampling
+│   ├── model.py               # assembled decoder language model
+│   └── training.py            # optimizer, schedule, evaluation, checkpoint
+├── train.py                   # one training entry point for every combination
+├── generate.py                # one checkpoint generation entry point
+├── smoke_test.py              # component, causality, and KV-cache checks
+├── PyTorch-Decoder-only-Transformer.ipynb
 ├── requirements.txt
-├── README.md
-└── PyTorch-Decoder-only-Transformer.ipynb
+└── README.md
 ```
-
-- `model.py` — embeddings, normalization, causal attention, decoder blocks,
-  GPT language model, and model builder.
-- `data.py` — Tiny Shakespeare download, character tokenizer, train/validation
-  split, and random batch sampling.
-- `config.py` — validated model and training configuration dataclasses.
-- `train.py` — local command-line training, evaluation, checkpoint saving, and
-  sample generation.
-- `generate.py` — load a saved checkpoint and generate text without retraining.
-- `smoke_test.py` — fast model-only forward, causal-mask, and generation tests.
-- `modern_model.py` — optional RoPE/RMSNorm/SwiGLU/GQA model with SDPA and KV cache.
-- `modern_train.py` — modern training path with AMP, warmup/cosine decay, resume,
-  and atomic latest/best checkpoints.
-- `modern_generate.py` — modern checkpoint generation with top-k/top-p sampling.
-- `modern_smoke_test.py` — causal-mask, weight-tying, GQA cache, and generation tests.
-- `PyTorch-Decoder-only-Transformer.ipynb` — the step-by-step notebook version.
 
 ## Requirements
 
 - Python 3.10 or newer
 - PyTorch 2.1 or newer
-- A CUDA GPU is optional; CPU execution is supported
+- CUDA is optional
 
-## Installation on Windows
-
-Open PowerShell in this directory:
+Windows PowerShell setup:
 
 ```powershell
 cd D:\PyTorch-Transformer
@@ -70,180 +63,153 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-For an NVIDIA GPU, install the appropriate CUDA-enabled PyTorch build using the
-official PyTorch installation selector, then run the remaining commands in this
-README. The scripts automatically select CUDA when it is available.
-
 ## Verify the Installation
 
-Run the model-only smoke test first. It does not download a dataset or train the
-model:
+The smoke test does not download data or train a model:
 
 ```powershell
 python smoke_test.py
 ```
 
-Expected final line:
+It verifies:
 
-```text
-Smoke test passed.
-```
+- learned-position MHA and RoPE GQA configurations;
+- arbitrary cross-composition of modules;
+- output shapes and finite loss;
+- causal masking;
+- full-forward and incremental KV-cache equivalence;
+- weight tying and attention-map access;
+- generation after the context window fills.
 
-Then run a two-iteration end-to-end test. This downloads Tiny Shakespeare,
-creates batches, trains a tiny model, saves a checkpoint, and generates a short
-sample:
+Run a two-step end-to-end training check:
 
 ```powershell
 python train.py --smoke-test
 ```
 
-## Full Training
+## Assemble a Model
 
-The notebook configuration is the default local configuration:
+`DecoderConfig` is the single source of truth. Every major component can be
+selected independently:
 
-| Parameter | Value |
-|---|---:|
-| `batch_size` | 32 |
-| `block_size` | 128 |
-| `d_model` | 128 |
-| `num_heads` | 4 |
-| `num_layers` | 6 |
-| `d_ff` | 512 |
-| `dropout` | 0.1 |
-| `learning_rate` | 3e-4 |
-| `max_iters` | 15,000 |
+```python
+from transformer import DecoderConfig, DecoderLanguageModel
 
-Start full training:
-
-```powershell
-python train.py
+config = DecoderConfig(
+    vocab_size=65,
+    block_size=128,
+    d_model=128,
+    num_layers=6,
+    num_heads=4,
+    num_kv_heads=2,
+    d_ff=384,
+    normalization="layernorm",
+    position_encoding="rope",
+    feed_forward="swiglu",
+    attention_backend="manual",
+    tie_embeddings=True,
+)
+model = DecoderLanguageModel(config)
 ```
 
-Default paths:
+This example intentionally mixes LayerNorm, RoPE, SwiGLU, manual attention,
+GQA, and tied embeddings. Components are not restricted to a preset.
 
-- Dataset: `data/input.txt`
-- Checkpoint: `checkpoints/tiny_gpt.pt`
+### Component Options
 
-The dataset is downloaded only when `data/input.txt` does not already exist.
+| Setting | Choices | Effect |
+|---|---|---|
+| `normalization` | `layernorm`, `rmsnorm` | decoder pre-normalization |
+| `position_encoding` | `learned`, `rope` | additive or attention-level positions |
+| `feed_forward` | `relu`, `swiglu` | position-wise transformation |
+| `attention_backend` | `manual`, `sdpa` | readable equations or optimized PyTorch op |
+| `num_kv_heads` | `num_heads`, smaller, `1` | MHA, GQA, or MQA |
+| `tie_embeddings` | `False`, `True` | separate or shared input/output weights |
+| `initialization` | `xavier`, `normal` | parameter initialization scheme |
 
-### Common Training Options
+The manual backend stores the latest attention maps for inspection. The SDPA
+backend delegates attention computation to
+`torch.nn.functional.scaled_dot_product_attention`.
 
-Use CPU explicitly:
+## Named Component Combinations
 
-```powershell
-python train.py --device cpu
+Presets are conveniences, not separate model implementations.
+
+### `learned_mha`
+
+```text
+learned positions + LayerNorm + ReLU FFN + manual MHA + Xavier initialization
 ```
 
-Use CUDA explicitly and fail early when CUDA is unavailable:
+Train it with:
 
 ```powershell
-python train.py --device cuda
+python train.py --preset learned_mha
 ```
 
-Train a smaller model:
+### `rope_gqa`
+
+```text
+RoPE + RMSNorm + SwiGLU + SDPA/GQA + tied embeddings + normal initialization
+```
+
+Train it with:
+
+```powershell
+python train.py --preset rope_gqa
+```
+
+Override any preset component from the command line:
 
 ```powershell
 python train.py `
-  --batch-size 16 `
-  --block-size 64 `
-  --d-model 64 `
-  --num-heads 4 `
-  --num-layers 4 `
-  --d-ff 256 `
-  --max-iters 5000
+  --preset learned_mha `
+  --position-encoding rope `
+  --feed-forward swiglu `
+  --attention-backend sdpa `
+  --num-heads 8 `
+  --num-kv-heads 2 `
+  --tie-embeddings
 ```
 
-Train on a custom UTF-8 text file without downloading Tiny Shakespeare:
-
-```powershell
-python train.py --data-path D:\datasets\my_text.txt --no-download
-```
-
-View every available option:
+View every model and training option:
 
 ```powershell
 python train.py --help
 ```
 
-## Generate Text from a Checkpoint
+## Training System
 
-After training, generate text without retraining:
+The shared training path includes:
 
-```powershell
-python generate.py `
-  --checkpoint checkpoints\tiny_gpt.pt `
-  --prompt "ROMEO:" `
-  --max-new-tokens 500 `
-  --temperature 0.8 `
-  --top-k 40
-```
+- AdamW with no weight decay on one-dimensional norm and bias parameters;
+- linear warmup followed by cosine learning-rate decay;
+- CUDA BF16/FP16 automatic mixed precision;
+- gradient clipping;
+- train and validation loss estimation;
+- atomic latest and best checkpoints;
+- optimizer, history, step, vocabulary, and RNG state restoration.
 
-Sampling controls:
-
-- Lower `temperature` values make output more conservative.
-- Higher `temperature` values increase randomness.
-- `top_k` restricts sampling to the most likely token candidates.
-- Set `--top-k 0` to disable top-k filtering.
-
-The prompt may contain only characters present in the training vocabulary. The
-script reports unsupported characters instead of silently replacing them.
-
-## Optional Modern LLM Implementation
-
-The original `model.py`, `train.py`, and `generate.py` remain unchanged as a
-readable baseline. A separate modern path adds commonly used LLM algorithms:
-
-| Component | Modern implementation |
-|---|---|
-| Position information | Rotary Position Embeddings (RoPE) |
-| Normalization | RMSNorm |
-| Feed-forward network | SwiGLU |
-| Attention | Fused projections, grouped-query attention, and PyTorch SDPA |
-| Parameters | Tied token embedding and language-model head |
-| Generation | KV cache, top-k/top-p, temperature, and repetition penalty |
-| Training | AdamW parameter groups, AMP, warmup, and cosine decay |
-| Reliability | Resume support plus atomic latest and best checkpoints |
-
-Run the modern model-only checks:
+Train on a custom UTF-8 file:
 
 ```powershell
-python modern_smoke_test.py
-```
-
-Run a two-step end-to-end modern training check:
-
-```powershell
-python modern_train.py --smoke-test
-```
-
-Start a normal modern training run:
-
-```powershell
-python modern_train.py
-```
-
-The default modern model uses eight query heads and two key/value heads. To use
-standard multi-head attention instead of grouped-query attention, set the two
-counts to the same value:
-
-```powershell
-python modern_train.py --num-heads 8 --num-kv-heads 8
+python train.py --data-path D:\datasets\my_text.txt --no-download
 ```
 
 Resume an interrupted run. `--max-iters` is the desired total number of
-completed optimizer steps, not the number of additional steps:
+completed optimizer steps:
 
 ```powershell
-python modern_train.py `
-  --resume checkpoints\modern_gpt.pt `
+python train.py `
+  --resume checkpoints\decoder_lm.pt `
   --max-iters 20000
 ```
 
-Generate from the modern checkpoint:
+## Generate Text
 
 ```powershell
-python modern_generate.py `
-  --checkpoint checkpoints\modern_gpt.best.pt `
+python generate.py `
+  --checkpoint checkpoints\decoder_lm.best.pt `
   --prompt "ROMEO:" `
   --max-new-tokens 500 `
   --temperature 0.8 `
@@ -252,42 +218,29 @@ python modern_generate.py `
   --repetition-penalty 1.05
 ```
 
-Use `--no-kv-cache` to compare cached and uncached generation. The cache is
-rebuilt when the sliding context reaches `block_size`, preserving the original
-fixed-window behavior.
+Generation supports KV caching for every valid component combination. Use
+`--no-kv-cache` for comparison. When the context reaches `block_size`, the
+cache is rebuilt from the current sliding window.
 
-## Checkpoint Contents
+## Design Principles
 
-Each checkpoint stores:
+1. **Algorithms are modules.** LayerNorm, RMSNorm, learned positions, RoPE,
+   ReLU, SwiGLU, attention backends, and head groupings are independent.
+2. **Configurations assemble models.** A named combination does not own a
+   duplicate model or training script.
+3. **Readable and optimized paths coexist.** Manual attention exposes its
+   weights; SDPA provides an optimized execution path behind the same API.
+4. **Tests target invariants.** Causality and cached/full equivalence are tested
+   across representative combinations.
+5. **Checkpoints are self-describing.** The full component configuration is
+   stored with the model state.
 
-- model parameters
-- optimizer state
-- model configuration
-- training configuration
-- character-to-token and token-to-character vocabularies
-- evaluation history
+## Current Scope
 
-The local checkpoint format remains compatible with the keys used by the
-notebook (`config`, `stoi`, `itos`, and `model_state_dict`).
+- Decoder-only autoregressive language modeling
+- Character-level tokenization
+- Single-device training
+- Fixed-size sliding context
 
-## Model Components
-
-1. `InputEmbeddings` maps character IDs to trainable vectors.
-2. `PositionalEmbeddings` adds learned sequence positions.
-3. `LayerNormalization` normalizes each token's feature vector.
-4. `SelfAttentionHead` applies scaled dot-product attention with a causal mask.
-5. `MultiHeadAttentionBlock` combines several independent attention heads.
-6. `FeedForwardBlock` applies a position-wise two-layer MLP.
-7. `ResidualConnection` uses pre-normalization and residual addition.
-8. `DecoderBlock` combines attention and feed-forward sublayers.
-9. `Decoder` stacks multiple decoder blocks.
-10. `ProjectionLayer` converts hidden vectors into vocabulary logits.
-11. `GPTLanguageModel` computes loss and performs autoregressive generation.
-
-## Notes
-
-- Full CPU training can be slow. Use `--smoke-test` before starting a long run.
-- The causal-mask test verifies that future tokens cannot affect earlier logits.
-- Checkpoints and downloaded datasets are excluded by `.gitignore` because they
-  can become large.
-- Training is character-level: every distinct character is one vocabulary token.
+Natural extensions include encoder blocks, encoder-decoder composition, BPE
+tokenization, experiment logging, and reproducible architecture ablations.
